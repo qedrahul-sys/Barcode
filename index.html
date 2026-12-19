@@ -57,6 +57,10 @@
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
   .item{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 10px 10px 12px}
   .item.flash{animation:flash 1.2s ease-out}
+  .item.todo{border-left:4px solid var(--accent)}
+  .catrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  .catrow #catInfo{flex:1;min-width:120px;font-size:13px;color:var(--muted)}
+  .catrow .btn{padding:8px 12px;min-height:38px;font-size:13px}
   @keyframes flash{from{background:var(--flash)}to{background:var(--surface)}}
   .meta{min-width:0;display:flex;flex-direction:column;gap:6px}
   .name{width:100%;border:0;background:transparent;padding:2px 0;font-weight:600;border-radius:4px}
@@ -99,6 +103,13 @@
       <input id="manualCode" inputmode="numeric" placeholder="Barcode type karein ya scanner se scan karein" aria-label="Barcode number">
       <button class="btn" type="submit">Add</button>
     </form>
+    <div class="catrow">
+      <span id="catInfo"></span>
+      <button class="btn ghost" id="importBtn" type="button">Import products</button>
+      <button class="btn ghost" id="exportCatBtn" type="button">Export products</button>
+      <input type="file" id="importFile" accept=".csv,text/csv" hidden>
+    </div>
+    <p class="hint">Naya product scan hone par naam aur price ek baar bhar dein. Agli baar scan karte hi dono apne aap aa jayenge. Products CSV format: barcode,name,price</p>
   </section>
 
   <h2>Your list</h2>
@@ -126,6 +137,17 @@
   var $=function(id){return document.getElementById(id)};
   var flashCode='';
 
+  // Product catalog: barcode -> {name, price}. Filled once by you, then auto-fills on every scan.
+  var CKEY='scanlist.catalog.v1', catalog={};
+  try{ catalog=JSON.parse(localStorage.getItem(CKEY)||'{}')||{}; }catch(e){ catalog={}; }
+  function updateCatCount(){ var el=document.getElementById('catInfo'); if(el) el.textContent=Object.keys(catalog).length+' products saved'; }
+  function saveCatalog(){ try{ localStorage.setItem(CKEY,JSON.stringify(catalog)); }catch(e){} updateCatCount(); }
+  function remember(it){
+    if(!it.name && (it.price===''||it.price==null)) return;
+    catalog[it.code]={name:it.name||'',price:it.price==null?'':String(it.price)};
+    saveCatalog();
+  }
+
   function save(){ try{ localStorage.setItem(KEY,JSON.stringify(items)); }catch(e){} }
 
   var toastTimer;
@@ -152,34 +174,51 @@
     var it=items.find(function(i){return i.code===code});
     if(it){ it.qty=(it.qty||1)+1; toast((it.name||code)+' × '+it.qty); }
     else{
-      it={code:code,name:'',qty:1,price:''};
+      var c=catalog[code];
+      it={code:code,name:c?c.name:'',qty:1,price:c?c.price:''};
       items.unshift(it);
-      toast('Added '+code);
-      lookup(it);
+      if(c&&c.name) toast('Added '+c.name);
+      else{ toast('Naya product: naam aur price bhar dein'); lookup(it); }
     }
     flashCode=code; save(); render(); beep();
     return true;
   }
 
-  // product name lookup (Open Food Facts, free). Works mostly for packaged food.
+  // Online name lookup (free Open * Facts databases: food, beauty, general products).
+  // None of them carry prices, so price always comes from you / your catalog.
+  var SOURCES=['world.openfoodfacts.org','world.openbeautyfacts.org','world.openproductsfacts.org'];
   function lookup(it){
     if(!/^\d{8,14}$/.test(it.code)) return;
-    fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(it.code)+'.json?fields=product_name,brands,quantity')
-      .then(function(r){return r.json()})
-      .then(function(d){
-        if(!d||d.status!==1||!d.product) return;
-        var p=d.product, parts=[];
-        if(p.brands) parts.push(String(p.brands).split(',')[0].trim());
-        if(p.product_name) parts.push(p.product_name);
-        if(p.quantity) parts.push('('+p.quantity+')');
-        var name=parts.join(' ').trim();
-        var cur=items.find(function(i){return i.code===it.code});
-        if(name && cur && !cur.name){
-          cur.name=name; save();
-          var row=document.querySelector('[data-code="'+it.code+'"] .name');
-          if(row) row.value=name;
-        }
-      }).catch(function(){});
+    var n=0;
+    function next(){
+      if(n>=SOURCES.length){
+        var left=items.find(function(i){return i.code===it.code});
+        if(left && !left.name) toast('Naam online nahi mila. Ek baar khud likh dein, agli baar auto aa jayega.');
+        return;
+      }
+      var host=SOURCES[n++];
+      fetch('https://'+host+'/api/v2/product/'+encodeURIComponent(it.code)+'.json?fields=product_name,brands,quantity')
+        .then(function(r){return r.json()})
+        .then(function(d){
+          var name='';
+          if(d && d.status===1 && d.product){
+            var p=d.product, parts=[];
+            if(p.brands) parts.push(String(p.brands).split(',')[0].trim());
+            if(p.product_name) parts.push(p.product_name);
+            if(p.quantity) parts.push('('+p.quantity+')');
+            name=parts.join(' ').trim();
+          }
+          if(!name){ next(); return; }
+          var cur=items.find(function(i){return i.code===it.code});
+          if(cur && !cur.name){
+            cur.name=name; save(); remember(cur);
+            var row=document.querySelector('[data-code="'+it.code+'"]');
+            if(row){ var nm=row.querySelector('.name'); if(nm) nm.value=name; row.classList.remove('todo'); }
+          }
+        })
+        .catch(function(){ next(); });
+    }
+    next();
   }
 
   function render(){
@@ -192,16 +231,18 @@
     items.forEach(function(it){
       var li=document.createElement('li'); li.className='item'; li.setAttribute('data-code',it.code);
       if(it.code===flashCode) li.classList.add('flash');
+      if(!it.name) li.classList.add('todo');
 
       var meta=document.createElement('div'); meta.className='meta';
       var name=document.createElement('input'); name.className='name'; name.type='text';
-      name.placeholder='Product ka naam likhein'; name.value=it.name||''; name.setAttribute('aria-label','Product name');
-      name.addEventListener('change',function(){ it.name=name.value.trim(); save(); });
+      name.placeholder='Naam likhein (ek baar, phir auto)'; name.value=it.name||''; name.setAttribute('aria-label','Product name');
+      name.addEventListener('change',function(){ it.name=name.value.trim(); save(); remember(it); li.classList.toggle('todo',!it.name); });
       var sub=document.createElement('div'); sub.className='sub';
       var code=document.createElement('span'); code.className='code'; code.textContent=it.code;
       var price=document.createElement('input'); price.className='price'; price.type='number'; price.min='0'; price.step='any';
       price.inputMode='decimal'; price.placeholder='₹ price'; price.value=it.price; price.setAttribute('aria-label','Price');
       price.addEventListener('input',function(){ it.price=price.value; save(); totals(); });
+      price.addEventListener('change',function(){ remember(it); });
       sub.appendChild(code); sub.appendChild(price);
       meta.appendChild(name); meta.appendChild(sub);
 
@@ -338,8 +379,49 @@
     items=[]; save(); render(); toast('List clear ho gayi');
   });
 
+  // ----- product catalog import / export (CSV: barcode,name,price) -----
+  function parseCsvLine(line){
+    var out=[], cur='', q=false;
+    for(var k=0;k<line.length;k++){
+      var ch=line[k];
+      if(q){ if(ch==='"'){ if(line[k+1]==='"'){cur+='"';k++;} else q=false; } else cur+=ch; }
+      else if(ch==='"') q=true;
+      else if(ch===','){ out.push(cur); cur=''; }
+      else cur+=ch;
+    }
+    out.push(cur); return out;
+  }
+  $('importBtn').addEventListener('click',function(){ $('importFile').click(); });
+  $('importFile').addEventListener('change',function(){
+    var input=this, f=input.files&&input.files[0]; if(!f) return;
+    var r=new FileReader();
+    r.onload=function(){
+      var n=0;
+      String(r.result).replace(/^\ufeff/,'').split(/\r?\n/).forEach(function(line){
+        if(!line.trim()) return;
+        var c=parseCsvLine(line), code=(c[0]||'').trim();
+        if(!/^[0-9A-Za-z\-]{4,}$/.test(code) || /^barcode$/i.test(code)) return;
+        catalog[code]={name:(c[1]||'').trim(),price:(c[2]||'').trim()}; n++;
+      });
+      saveCatalog(); toast(n+' products import ho gaye');
+    };
+    r.readAsText(f); input.value='';
+  });
+  $('exportCatBtn').addEventListener('click',function(){
+    var codes=Object.keys(catalog);
+    if(!codes.length){ toast('Abhi koi product save nahi hai'); return; }
+    var rows=[['barcode','name','price']].concat(codes.map(function(k){return [k,catalog[k].name,catalog[k].price]}));
+    var csv='\ufeff'+rows.map(function(r){return r.map(csvCell).join(',')}).join('\n');
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    a.download='products-catalog.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+  });
+
   document.addEventListener('visibilitychange',function(){ if(document.hidden && scanning) stopScan(); });
 
+  updateCatCount();
   render();
 })();
 </script>
